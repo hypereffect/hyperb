@@ -201,8 +201,7 @@ impl Tab {
             library_button.set_tooltip_text(Some("Favorites and history"));
             let debug_toggle = gtk::ToggleButton::new();
             debug_toggle.set_icon_name("utilities-terminal-symbolic");
-            debug_toggle.set_tooltip_text(Some("Hide debugger (F12)"));
-            debug_toggle.set_active(true);
+            debug_toggle.set_tooltip_text(Some("Show debugger (F12)"));
             debug_toggle.set_visible(!standalone);
             debug_toggle.connect_toggled(|b| {
                 b.set_tooltip_text(Some(if b.is_active() {
@@ -336,7 +335,7 @@ impl Tab {
             body.append(&content);
             if !standalone {
                 body.append(&debug.widget);
-                // The debugger shows when it is on and only takes space the
+                // The debugger shows only once toggled on, and only takes space the
                 // page does not use. Its width is part of the window's
                 // minimum, so measure the page itself: a page that needs more
                 // than CONTENT_WIDTH would otherwise keep the window too wide
