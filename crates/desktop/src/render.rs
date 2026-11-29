@@ -9,6 +9,7 @@
 //! renderer is applying changes the tab is "quiet", and callbacks ignore the
 //! signals that GTK emits for programmatic updates.
 
+use crate::clamp::Clamp;
 use crate::tab::Tab;
 use base64::Engine;
 use gtk::prelude::*;
@@ -25,6 +26,11 @@ use std::time::Duration;
 const CHANGE_IDLE: Duration = Duration::from_millis(700);
 /// The same, for slider changes made with the keyboard.
 const SLIDER_IDLE: Duration = Duration::from_millis(400);
+/// The widest a dialog grows, on windows wide enough for it.
+const DIALOG_WIDTH: i32 = 720;
+/// The dialog's height that is not its scrolled content: the card's margins
+/// and padding and its header.
+const DIALOG_CHROME: i32 = 160;
 
 pub struct Renderer {
     host: Weak<Tab>,
@@ -269,9 +275,7 @@ impl Renderer {
                 backdrop.set_vexpand(true);
                 let card = vbox(12);
                 card.add_css_class("he-dialog-card");
-                card.set_halign(gtk::Align::Center);
                 card.set_valign(gtk::Align::Center);
-                card.set_vexpand(true);
                 card.set_size_request(380, -1);
                 let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 let title = content_label("he-dialog-title");
@@ -287,12 +291,21 @@ impl Renderer {
                 let scroll = gtk::ScrolledWindow::new();
                 scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
                 scroll.set_propagate_natural_height(true);
-                scroll.set_max_content_height(560);
                 let content = vbox(0);
                 scroll.set_child(Some(&content));
                 card.append(&header);
                 card.append(&scroll);
-                backdrop.append(&card);
+                let clamp = Clamp::new(DIALOG_WIDTH, &card);
+                clamp.set_vexpand(true);
+                backdrop.append(&clamp);
+                // The content scrolls only once it would not fit the window.
+                backdrop.add_tick_callback(move |b, _| {
+                    let max = (b.height() - DIALOG_CHROME).max(200);
+                    if scroll.max_content_height() != max {
+                        scroll.set_max_content_height(max);
+                    }
+                    glib::ControlFlow::Continue
+                });
                 (
                     backdrop.upcast(),
                     Some(content),
