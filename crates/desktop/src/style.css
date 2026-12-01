@@ -15,7 +15,9 @@
   padding: 0;
 }
 .hb-welcome {
-  padding: 48px;
+  /* The horizontal space is the welcome clamp's padding, which shrinks with
+     the window; this only keeps the page off the toolbar and the bottom. */
+  padding: 48px 0;
 }
 .hb-library {
   padding: 4px;
@@ -42,6 +44,11 @@
   font-size: 0.85em;
   opacity: 0.7;
   margin: 6px 6px 2px;
+}
+/* The heading's action ("Clear history") stays narrow enough for the
+   heading to fit when the window is. */
+.hb-library-heading button {
+  padding: 0 4px;
 }
 .hb-entry-row {
   padding: 0;

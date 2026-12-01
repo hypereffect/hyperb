@@ -43,6 +43,10 @@ use url::Url;
 
 /// The widest the rendered page gets; the rest of the window is margin.
 const CONTENT_WIDTH: i32 = 800;
+/// The widest a new tab's welcome page gets, and the space it keeps from the
+/// window's edges while there is room for it.
+const WELCOME_WIDTH: i32 = 560;
+const WELCOME_PADDING: i32 = 48;
 /// How many log toasts to keep on screen at once; older ones go first.
 const MAX_TOASTS: usize = 3;
 
@@ -1037,6 +1041,7 @@ fn welcome(url_entry: &gtk::Entry, library: gtk::Box) -> gtk::Widget {
         r#"A browser for <a href="https://github.com/hypereffect/hyperb">hyperb</a> apps."#,
     );
     hint.add_css_class("he-v-caption");
+    hint.set_wrap(true);
     b.append(&title);
     b.append(&hint);
     url_entry.set_margin_top(24);
@@ -1045,6 +1050,10 @@ fn welcome(url_entry: &gtk::Entry, library: gtk::Box) -> gtk::Widget {
     b.append(&library);
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
-    scroll.set_child(Some(&Clamp::new(560, &b)));
+    scroll.set_child(Some(&Clamp::with_padding(
+        WELCOME_WIDTH,
+        WELCOME_PADDING,
+        &b,
+    )));
     scroll.upcast()
 }

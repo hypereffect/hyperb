@@ -351,6 +351,7 @@ fn demos(open: &Rc<dyn Fn(&str)>) -> gtk::ListBox {
         text.set_hexpand(true);
         let title = gtk::Label::new(Some(d.title));
         title.set_xalign(0.0);
+        title.set_ellipsize(pango::EllipsizeMode::End);
         let about = gtk::Label::new(Some(d.about));
         about.set_xalign(0.0);
         about.set_ellipsize(pango::EllipsizeMode::End);
