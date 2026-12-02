@@ -30,6 +30,13 @@ object RustBridge {
      */
     @JvmStatic external fun input(handle: Long, id: String, value: String?, event: String?): String
 
+    /**
+     * The user picked files in the file control [id]: [files] is a JSON array of
+     * `{"name", "type", "size"}`, and [data] their contents one after the other. An empty array
+     * clears the control.
+     */
+    @JvmStatic external fun pickFiles(handle: Long, id: String, files: String, data: ByteArray)
+
     /** The history and favorites, as JSON; see [Library]. */
     @JvmStatic external fun library(): String
 

@@ -25,13 +25,13 @@
 //! the app opens from it; `checkUpdate` and `applyUpdate` offer a newer one.
 
 use hyperb_core::address;
-use hyperb_core::hypereffect::client::Client;
+use hyperb_core::hypereffect::client::{Client, PickedFile};
 use hyperb_core::hypereffect::{LogType, Value, json, serde_json};
 use hyperb_core::identity::Identity;
 use hyperb_core::library::{self, Entry, Store};
 use hyperb_core::net::{Connection, Event};
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{JClass, JObject, JString};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jlong, jstring};
 use jni::{Env, EnvUnowned};
 use std::path::Path;
@@ -209,6 +209,22 @@ impl Inner {
         {
             c.send(line);
         }
+        self.take_opens()
+    }
+
+    /// The user picked `files` in the file control `id` (none clears it):
+    /// sends their content, then the control's onChange action, if any.
+    fn pick_files(&mut self, id: &str, files: Vec<PickedFile>) {
+        let lines = self.client.pick_files(id, files);
+        if let Some(c) = &self.conn {
+            for line in lines {
+                c.send(line);
+            }
+        }
+    }
+
+    /// The URLs buttons asked to open, as for [`Inner::input`].
+    fn take_opens(&mut self) -> Vec<Value> {
         let mut opens = Vec::new();
         for url in self.client.take_opens() {
             match address::open(&url) {
@@ -408,6 +424,49 @@ pub extern "system" fn Java_com_hyperb_app_RustBridge_input(
             .unwrap()
             .input(&id, value, event.as_deref());
         Ok(env.new_string(json!(opens).to_string())?.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `pickFiles(handle: Long, id: String, files: String, data: ByteArray)`:
+/// the user picked files in the file control `id`. `files` is a JSON array
+/// of `{"name", "type", "size"}`, and `data` their contents one after the
+/// other, `size` bytes each. An empty array clears the control.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_hyperb_app_RustBridge_pickFiles(
+    mut env: EnvUnowned<'_>,
+    _class: JClass,
+    handle: jlong,
+    id: JString,
+    files: JString,
+    data: JByteArray,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let id = id.try_to_string(env)?;
+        let files: Vec<Value> =
+            serde_json::from_str(&files.try_to_string(env)?).unwrap_or_default();
+        let data = env.convert_byte_array(&data)?;
+        let mut picked = Vec::new();
+        let mut at = 0;
+        for f in files {
+            let size = f["size"].as_u64().unwrap_or(0) as usize;
+            let Some(bytes) = data.get(at..at + size) else {
+                log::warn!("pickFiles: the data is shorter than the sizes");
+                return Ok(());
+            };
+            at += size;
+            picked.push(PickedFile {
+                name: f["name"].as_str().unwrap_or_default().to_string(),
+                mime: f["type"].as_str().unwrap_or_default().to_string(),
+                data: bytes.to_vec(),
+            });
+        }
+        session(handle)
+            .inner
+            .lock()
+            .unwrap()
+            .pick_files(&id, picked);
+        Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

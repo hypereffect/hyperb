@@ -22,7 +22,7 @@
 use crate::render::Children;
 use crate::store;
 use hyperb_core::address;
-use hyperb_core::hypereffect::client::Client;
+use hyperb_core::hypereffect::client::{Client, PickedFile};
 use hyperb_core::hypereffect::{Component, LogType, Value};
 use hyperb_core::identity::Identity;
 use hyperb_core::library::{self, DEMOS, Entry, Library};
@@ -369,6 +369,19 @@ impl Ctx {
             open(&url);
         }
         if let Some(line) = line {
+            self.send(line);
+        }
+        self.refresh();
+    }
+
+    /// The user picked `files` in the file control `id` (none clears it):
+    /// sends their content, then the control's onChange action, if any.
+    pub fn pick_files(self, id: &str, files: Vec<PickedFile>) {
+        let lines = self
+            .client
+            .try_update_value(|c| c.pick_files(id, files))
+            .unwrap_or_default();
+        for line in lines {
             self.send(line);
         }
         self.refresh();

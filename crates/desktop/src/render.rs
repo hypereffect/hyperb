@@ -15,8 +15,8 @@ use base64::Engine;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 use gtk4 as gtk;
-use hyperb_core::hypereffect::client::{Changes, Client, Resolved};
-use hyperb_core::hypereffect::{Component, Map, Value, json};
+use hyperb_core::hypereffect::client::{Changes, Client, PickedFile, Resolved};
+use hyperb_core::hypereffect::{Component, FileInfo, Map, Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
@@ -111,6 +111,14 @@ enum Kind {
         scale: gtk::Scale,
         state: Rc<SliderState>,
     },
+    File {
+        label: gtk::Label,
+        choose: gtk::Button,
+        names: gtk::Label,
+        clear: gtk::Button,
+        error: gtk::Label,
+        state: Rc<FileState>,
+    },
 }
 
 #[derive(Default)]
@@ -127,6 +135,13 @@ struct SliderState {
     pending: Cell<bool>,
     pressed: Cell<bool>,
     idle: RefCell<Option<glib::SourceId>>,
+}
+
+/// What the file dialog needs from a file control's attributes.
+#[derive(Default)]
+struct FileState {
+    accept: RefCell<String>,
+    multiple: Cell<bool>,
 }
 
 /// A select's variant and its options as (value, label).
@@ -428,6 +443,7 @@ impl Renderer {
                 (outer.upcast(), None, kind)
             }
             Component::Slider => self.build_slider(id),
+            Component::File => self.build_file(id),
         };
         outer.add_css_class(&format!("he-{}", component.name()));
         W {
@@ -499,6 +515,46 @@ impl Renderer {
             entry,
             multi,
             multi_scroll,
+            error,
+            state,
+        };
+        (outer.upcast(), None, kind)
+    }
+
+    fn build_file(&self, id: String) -> (gtk::Widget, Option<gtk::Box>, Kind) {
+        let h = self.host.clone();
+        let outer = vbox(6);
+        let label = label("he-label");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let choose = gtk::Button::new();
+        let names = content_label("he-file-names");
+        names.set_hexpand(true);
+        names.set_ellipsize(pango::EllipsizeMode::Middle);
+        names.set_wrap(false);
+        let clear = gtk::Button::from_icon_name("edit-clear-symbolic");
+        clear.add_css_class("flat");
+        clear.set_tooltip_text(Some("Clear"));
+        row.append(&choose);
+        row.append(&names);
+        row.append(&clear);
+        let error = label_with("he-error");
+        outer.append(&label);
+        outer.append(&row);
+        outer.append(&error);
+        let state = Rc::new(FileState::default());
+        {
+            let (h, id, st) = (h.clone(), id.clone(), state.clone());
+            choose.connect_clicked(move |b| {
+                let window = b.root().and_downcast::<gtk::Window>();
+                choose_files(window.as_ref(), &h, &id, &st);
+            });
+        }
+        clear.connect_clicked(move |_| with_host(&h, |t| t.pick_files(&id, Vec::new())));
+        let kind = Kind::File {
+            label,
+            choose,
+            names,
+            clear,
             error,
             state,
         };
@@ -781,7 +837,10 @@ impl Renderer {
             }
             if row {
                 o.set_valign(to_align(align));
-                let grows = matches!(w.component, Component::Input | Component::Slider);
+                let grows = matches!(
+                    w.component,
+                    Component::Input | Component::Slider | Component::File
+                );
                 if justify == "between" {
                     o.set_hexpand(true);
                     o.set_halign(if i == 0 {
@@ -1129,6 +1188,40 @@ impl Renderer {
                 // Keeps the readout right when only the step changed.
                 scale.emit_by_name::<()>("value-changed", &[]);
             }
+            Kind::File {
+                label,
+                choose,
+                names,
+                clear,
+                error,
+                state,
+            } => {
+                set_opt_text(label, st(a, "label"));
+                let multiple = bl(a, "multiple");
+                state.multiple.set(multiple);
+                *state.accept.borrow_mut() = st(a, "accept").unwrap_or("").to_string();
+                choose.set_label(if multiple {
+                    "Choose files…"
+                } else {
+                    "Choose file…"
+                });
+                let files = st(a, "bind")
+                    .and_then(|p| client.value(p))
+                    .map(FileInfo::list)
+                    .unwrap_or_default();
+                let text: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
+                names.set_text(&text.join(", "));
+                let tip = text.join("\n");
+                names.set_tooltip_text(Some(tip.as_str()).filter(|t| !t.is_empty()));
+                clear.set_visible(!files.is_empty());
+                let err = st(a, "error").unwrap_or("");
+                set_opt_text(error, Some(err));
+                if err.is_empty() {
+                    choose.remove_css_class("error");
+                } else {
+                    choose.add_css_class("error");
+                }
+            }
         }
         w.outer.set_visible(visible);
         if w.container.is_some() {
@@ -1225,6 +1318,79 @@ fn restart(slot: &RefCell<Option<glib::SourceId>>, after: Duration, f: impl FnOn
 }
 
 // --- helpers -----------------------------------------------------------------
+
+/// Shows the system's file dialog for a file control, then reads the chosen
+/// files and hands them to the tab. A file that cannot be read is skipped.
+fn choose_files(window: Option<&gtk::Window>, h: &Weak<Tab>, id: &str, st: &FileState) {
+    let dialog = gtk::FileDialog::builder().modal(true).build();
+    let multiple = st.multiple.get();
+    dialog.set_title(if multiple {
+        "Choose files"
+    } else {
+        "Choose a file"
+    });
+    let accept = st.accept.borrow();
+    if !accept.trim().is_empty() {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some(accept.as_str()));
+        for p in accept.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match p.strip_prefix('.') {
+                Some(ext) => filter.add_suffix(ext),
+                None => filter.add_mime_type(p),
+            }
+        }
+        let all = gtk::FileFilter::new();
+        all.set_name(Some("All files"));
+        all.add_pattern("*");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        filters.append(&all);
+        dialog.set_filters(Some(&filters));
+        dialog.set_default_filter(Some(&filter));
+    }
+    let (h, id) = (h.clone(), id.to_string());
+    let read = move |files: Vec<gio::File>| {
+        glib::spawn_future_local(async move {
+            let mut picked = Vec::new();
+            for f in files {
+                let name = f
+                    .basename()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match f.load_contents_future().await {
+                    Ok((data, _)) => {
+                        let (ct, _) = gio::content_type_guess(f.path(), &data[..]);
+                        let mime = gio::content_type_get_mime_type(&ct)
+                            .map(|m| m.to_string())
+                            .unwrap_or_default();
+                        picked.push(PickedFile {
+                            name,
+                            mime,
+                            data: data.to_vec(),
+                        });
+                    }
+                    Err(e) => eprintln!("could not read {name}: {e}"),
+                }
+            }
+            if !picked.is_empty() {
+                with_host(&h, |t| t.pick_files(&id, picked));
+            }
+        });
+    };
+    if multiple {
+        dialog.open_multiple(window, gio::Cancellable::NONE, move |r| {
+            if let Ok(list) = r {
+                read(list.iter::<gio::File>().filter_map(Result::ok).collect());
+            }
+        });
+    } else {
+        dialog.open(window, gio::Cancellable::NONE, move |r| {
+            if let Ok(f) = r {
+                read(vec![f]);
+            }
+        });
+    }
+}
 
 fn vbox(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)

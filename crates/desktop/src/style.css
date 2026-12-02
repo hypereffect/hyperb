@@ -290,6 +290,9 @@ picture.he-v-avatar {
   font-size: 0.88em;
   opacity: 0.8;
 }
+.he-file-names {
+  opacity: 0.8;
+}
 button.he-success {
   background: @success_color;
   color: white;

@@ -9,8 +9,8 @@
 //! `data-variant`; the stylesheet lays out and themes those wrappers.
 
 use crate::browser::Ctx;
-use hyperb_core::hypereffect::client::Client;
-use hyperb_core::hypereffect::{Component, Map, Value, json};
+use hyperb_core::hypereffect::client::{Client, PickedFile};
+use hyperb_core::hypereffect::{Component, FileInfo, Map, Value, json};
 use leptos::html;
 use leptos::prelude::*;
 use std::time::Duration;
@@ -138,6 +138,7 @@ fn Element(ctx: Ctx, id: String, component: Component) -> impl IntoView {
         Component::Checkbox => checkbox(el).into_any(),
         Component::Select => select(el).into_any(),
         Component::Slider => slider(el).into_any(),
+        Component::File => file(el).into_any(),
     };
     view! {
         <div
@@ -722,4 +723,78 @@ fn slider(el: El) -> impl IntoView {
             />
         </div>
     }
+}
+
+/// A file control: the browser's file input, hidden behind a button, and
+/// the names of the files in the bound signal.
+fn file(el: El) -> impl IntoView {
+    let names = move || {
+        el.bound()
+            .map(|v| FileInfo::list(&v))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| f.name)
+            .collect::<Vec<_>>()
+    };
+    let invalid = move || (!el.blank("error")).to_string();
+    view! {
+        <div class="he-file">
+            <label class="he-label" for=el.dom_id() class:he-hidden=move || el.blank("label")>
+                {move || el.text("label")}
+            </label>
+            <div class="he-file-row">
+                <label class="he-button" class:he-disabled=move || el.disabled() aria-invalid=invalid>
+                    <input
+                        id=el.dom_id()
+                        type="file"
+                        class="he-file-input"
+                        accept=move || el.s("accept")
+                        multiple=move || el.b("multiple")
+                        prop:disabled=move || el.disabled()
+                        on:change:target=move |e| read_files(e.target(), el)
+                    />
+                    {move || if el.b("multiple") { "Choose files…" } else { "Choose file…" }}
+                </label>
+                <span class="he-file-names">{move || names().join(", ")}</span>
+                <button
+                    class="he-button he-file-clear"
+                    class:he-hidden=move || names().is_empty()
+                    prop:disabled=move || el.disabled()
+                    title="Clear"
+                    on:click=move |_| el.ctx.pick_files(&el.id(), Vec::new())
+                >
+                    "×"
+                </button>
+            </div>
+            <div class="he-error" class:he-hidden=move || el.blank("error")>{move || el.text("error")}</div>
+        </div>
+    }
+}
+
+/// Reads the files chosen in a file input and hands them to the session.
+/// A file that cannot be read is skipped.
+fn read_files(input: web_sys::HtmlInputElement, el: El) {
+    let Some(list) = input.files() else { return };
+    let files: Vec<web_sys::File> = (0..list.length()).filter_map(|i| list.get(i)).collect();
+    // Lets the same file be chosen again.
+    input.set_value("");
+    if files.is_empty() {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut picked = Vec::new();
+        for f in files {
+            match wasm_bindgen_futures::JsFuture::from(f.array_buffer()).await {
+                Ok(buf) => picked.push(PickedFile {
+                    name: f.name(),
+                    mime: f.type_(),
+                    data: js_sys::Uint8Array::new(&buf).to_vec(),
+                }),
+                Err(e) => leptos::logging::warn!("could not read {}: {e:?}", f.name()),
+            }
+        }
+        if !picked.is_empty() {
+            el.ctx.pick_files(&el.id(), picked);
+        }
+    });
 }

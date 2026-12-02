@@ -24,6 +24,19 @@ class Session(address: String, link: Boolean, reload: Boolean) {
         List(a.length()) { a.getJSONObject(it).let { o -> Open(o.getString("url"), o.getBoolean("app")) } }
     }
 
+    fun pickFiles(id: String, files: List<PickedFile>) = synchronized(lock) {
+        if (handle == 0L) return
+        val meta = JSONArray()
+        files.forEach { meta.put(JSONObject().put("name", it.name).put("type", it.type).put("size", it.data.size)) }
+        val data = ByteArray(files.sumOf { it.data.size })
+        var at = 0
+        for (f in files) {
+            f.data.copyInto(data, at)
+            at += f.data.size
+        }
+        RustBridge.pickFiles(handle, id, meta.toString(), data)
+    }
+
     fun cancel() = synchronized(lock) {
         if (handle != 0L) RustBridge.cancel(handle)
     }
@@ -40,6 +53,9 @@ class Session(address: String, link: Boolean, reload: Boolean) {
         }
     }
 }
+
+/** A file the user picked in a file control; [type] is its media type, or "" if unknown. */
+class PickedFile(val name: String, val type: String, val data: ByteArray)
 
 /** A URL a button asked to open: a hyperb address if [app], else a web page or an email address. */
 class Open(val url: String, val app: Boolean)

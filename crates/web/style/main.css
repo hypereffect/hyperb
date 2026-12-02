@@ -872,6 +872,51 @@ img.hb-entry-icon {
   border-color: var(--failure);
 }
 
+.he-file {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.he-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+/* The native input stays in the page, for the keyboard and screen readers,
+   but the label around it is what shows. */
+.he-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+.he-file-row > label.he-button {
+  position: relative;
+  white-space: nowrap;
+}
+.he-file-row > label.he-button:focus-within {
+  border-color: var(--accent);
+}
+.he-file-row > label.he-button.he-disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.he-file-row > label.he-button[aria-invalid="true"] {
+  border-color: var(--failure);
+}
+.he-file-names {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+.he-file-clear {
+  padding: 4px 10px;
+}
+
 .he-error {
   color: var(--failure);
   font-size: 0.88em;

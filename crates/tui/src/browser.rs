@@ -18,7 +18,7 @@ use crate::Msg;
 use crate::page::{ACCENT, Action, Page, SPINNER};
 use hyperb_core::address;
 use hyperb_core::hypereffect::LogType;
-use hyperb_core::hypereffect::client::{Client, ResolvedTree};
+use hyperb_core::hypereffect::client::{Client, PickedFile, ResolvedTree};
 use hyperb_core::identity::Identity;
 use hyperb_core::net::{Connection, Event};
 use ratatui::buffer::Buffer;
@@ -26,6 +26,7 @@ use ratatui::crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKin
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Style};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -224,7 +225,10 @@ impl Browser {
             return;
         }
         for a in acts {
-            self.input(&a.id, a.value, a.event);
+            match a.files {
+                Some(paths) => self.pick_files(&a.id, &paths),
+                None => self.input(&a.id, a.value, a.event),
+            }
         }
         self.refresh();
     }
@@ -258,6 +262,35 @@ impl Browser {
         if let Some(url) = app {
             self.title = address::label(&url);
             self.connect(url);
+        }
+    }
+
+    /// The user picked the files at `paths` in the file control `id`. If one
+    /// cannot be read, nothing is picked and the status line says why.
+    fn pick_files(&mut self, id: &str, paths: &[PathBuf]) {
+        let mut files = Vec::new();
+        for p in paths {
+            match std::fs::read(p) {
+                Ok(data) => files.push(PickedFile {
+                    name: p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    mime: mime_type(p).to_string(),
+                    data,
+                }),
+                Err(e) => {
+                    let notice = format!("Could not read {}: {e}", p.display());
+                    self.notice = Some((notice, Instant::now() + NOTICE));
+                    return;
+                }
+            }
+        }
+        let lines = self.session.client.pick_files(id, files);
+        if let Some(c) = &self.session.conn {
+            for line in lines {
+                c.send(line);
+            }
         }
     }
 
@@ -429,5 +462,31 @@ fn log(url: &str, diags: &[String]) {
         for d in diags {
             let _ = writeln!(f, "[{url}] {d}");
         }
+    }
+}
+
+/// The media type of a file, from its extension, or `""` if unknown.
+fn mime_type(p: &Path) -> &'static str {
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "wasm" => "application/wasm",
+        _ => "",
     }
 }

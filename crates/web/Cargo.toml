@@ -28,8 +28,8 @@ wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", optional = true, features = [
-    "Blob", "Document", "Element", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
-    "FileSystemGetFileOptions", "FileSystemWritableFileStream", "History", "Location", "Navigator",
+    "Blob", "Document", "Element", "File", "FileList", "FileSystemDirectoryHandle", "FileSystemFileHandle", "FileSystemGetDirectoryOptions",
+    "FileSystemGetFileOptions", "FileSystemWritableFileStream", "History", "HtmlInputElement", "Location", "Navigator",
     "PageTransitionEvent", "Storage", "StorageManager", "UrlSearchParams", "Window", "WritableStream",
 ] }
 hex = { version = "0.4", optional = true }

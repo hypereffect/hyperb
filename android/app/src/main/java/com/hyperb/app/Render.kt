@@ -2,9 +2,16 @@
 
 package com.hyperb.app
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
+import android.webkit.MimeTypeMap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -73,6 +80,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,6 +90,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -94,11 +103,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.net.URLDecoder
 import java.util.Collections
 
@@ -114,6 +128,9 @@ interface Host {
 
     /** Input on element [id]: [value] (JSON) goes to its bound signal, then [event] runs. */
     fun input(id: String, value: String?, event: String?)
+
+    /** The user picked [files] in the file control [id]; none clears it. */
+    fun pickFiles(id: String, files: List<PickedFile>)
 }
 
 /** How long an input waits after the last keystroke before running onChange. */
@@ -148,6 +165,7 @@ private fun Element(n: Node, h: Host, modifier: Modifier = Modifier) {
         "checkbox" -> CheckboxEl(n, h, modifier)
         "select" -> SelectEl(n, h, modifier)
         "slider" -> SliderEl(n, h, modifier)
+        "file" -> FileEl(n, h, modifier)
     }
 }
 
@@ -195,7 +213,7 @@ private fun RowEl(n: Node, h: Host, modifier: Modifier) {
         else -> Alignment.CenterVertically
     }
     val kids = n.children.filter { it.visible }
-    val grows = { k: Node -> k.type == "input" || k.type == "slider" }
+    val grows = { k: Node -> k.type == "input" || k.type == "slider" || k.type == "file" }
     val content: @Composable RowScope.() -> Unit = {
         for (k in kids) {
             key(k.id) {
@@ -553,6 +571,77 @@ private fun InputEl(n: Node, h: Host, modifier: Modifier) {
             h.input(n.id, null, "onSubmit")
         }),
     )
+}
+
+/** The media types a file control's `accept` allows, for the system's picker. */
+private fun acceptTypes(accept: String?): Array<String> {
+    val types = accept.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull {
+        if (it.startsWith('.')) MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.drop(1).lowercase()) else it
+    }
+    return if (types.isEmpty()) arrayOf("*/*") else types.distinct().toTypedArray()
+}
+
+/** Reads a document the user picked; blocks. */
+private fun readPicked(context: Context, uri: Uri): PickedFile? = runCatching {
+    val r = context.contentResolver
+    val name = r.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    } ?: uri.lastPathSegment ?: ""
+    val data = r.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    PickedFile(name, r.getType(uri) ?: "", data)
+}.onFailure { Log.e("hyperb", "reading $uri", it) }.getOrNull()
+
+@Composable
+private fun FileEl(n: Node, h: Host, modifier: Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pick = { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val files = withContext(Dispatchers.IO) { uris.mapNotNull { readPicked(context, it) } }
+                if (files.isNotEmpty()) h.pickFiles(n.id, files)
+            }
+        }
+    }
+    val one = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pick(listOfNotNull(uri))
+    }
+    val many = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        pick(uris)
+    }
+    val multiple = n.bool("multiple")
+    val names = (n.bound as? JSONArray)?.let { a ->
+        List(a.length()) { a.optJSONObject(it)?.optString("name") }.filterNotNull()
+    } ?: emptyList()
+    val error = n.str("error")?.takeIf { it.isNotEmpty() }
+    val enabled = h.enabled(n)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        n.str("label")?.takeIf { it.isNotEmpty() }?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val types = acceptTypes(n.str("accept"))
+                    if (multiple) many.launch(types) else one.launch(types)
+                },
+                enabled = enabled,
+                shape = LocalLook.current.buttonShape,
+                border = if (error != null) BorderStroke(1.dp, MaterialTheme.colorScheme.error) else ButtonDefaults.outlinedButtonBorder(enabled),
+            ) { Text(if (multiple) "Choose files…" else "Choose file…") }
+            Text(
+                names.joinToString(", "),
+                Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (names.isNotEmpty()) {
+                IconButton(onClick = { h.pickFiles(n.id, emptyList()) }, enabled = enabled) {
+                    Icon(Icons.Filled.Close, contentDescription = "Clear")
+                }
+            }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    }
 }
 
 @Composable

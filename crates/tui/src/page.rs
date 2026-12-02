@@ -11,7 +11,7 @@
 
 use crate::edit::{Edit, Editor};
 use hyperb_core::hypereffect::client::{Client, ResolvedTree};
-use hyperb_core::hypereffect::{Component, Map, Value, json};
+use hyperb_core::hypereffect::{Component, FileInfo, Map, Value, json};
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
@@ -22,6 +22,7 @@ use ratatui::widgets::{
     Widget,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
@@ -41,11 +42,13 @@ const FIELD_FOCUS_BG: Color = Color::Indexed(238);
 pub const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// Input for the session: write `value` to the element's bound signal, if
-/// it has one, then run the handler in attribute `event`, if any.
+/// it has one, then run the handler in attribute `event`, if any. With
+/// `files`, the user picked the files at those paths in a file control.
 pub struct Action {
     pub id: String,
     pub value: Option<Value>,
     pub event: Option<&'static str>,
+    pub files: Option<Vec<PathBuf>>,
 }
 
 fn act(id: &str, value: Option<Value>, event: Option<&'static str>) -> Action {
@@ -53,6 +56,7 @@ fn act(id: &str, value: Option<Value>, event: Option<&'static str>) -> Action {
         id: id.to_string(),
         value,
         event,
+        files: None,
     }
 }
 
@@ -353,6 +357,34 @@ impl Page {
                     Edit::Ignored => None,
                 }
             }
+            Component::File if enabled => {
+                if k.code == KeyCode::Enter {
+                    let ed = self.inputs.entry(id.to_string()).or_default();
+                    let paths: Vec<PathBuf> = ed
+                        .text()
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .map(expand_home)
+                        .collect();
+                    if paths.is_empty() {
+                        return Some(Vec::new());
+                    }
+                    ed.set_text("");
+                    return Some(vec![Action {
+                        files: Some(paths),
+                        ..act(id, None, None)
+                    }]);
+                }
+                let ed = self.inputs.entry(id.to_string()).or_default();
+                match ed.key(&k, false) {
+                    Edit::Changed | Edit::Moved => {
+                        self.reveal = true;
+                        Some(Vec::new())
+                    }
+                    Edit::Ignored => None,
+                }
+            }
             Component::Select => {
                 let opts = options(a);
                 let cur = selected_option(n, client, &opts);
@@ -428,7 +460,16 @@ impl Page {
         let Some(n) = self.focus.as_deref().and_then(|id| find(tree, id)) else {
             return Vec::new();
         };
-        if n.component != Component::Input || !client.is_connected() || bl(&n.attrs, "disabled") {
+        if !matches!(n.component, Component::Input | Component::File)
+            || !client.is_connected()
+            || bl(&n.attrs, "disabled")
+        {
+            return Vec::new();
+        }
+        if n.component == Component::File {
+            let text = text.replace(['\r', '\n'], ";");
+            self.inputs.entry(n.id.clone()).or_default().insert(&text);
+            self.reveal = true;
             return Vec::new();
         }
         let text = if st(&n.attrs, "variant") == Some("multiline") {
@@ -982,6 +1023,14 @@ fn height(env: &Env, n: &ResolvedTree, w: u16) -> u16 {
             label + body
         }
         Component::Slider => 2,
+        Component::File => {
+            let label = st(a, "label").is_some() as u16;
+            let picked = !picked_files(n, env.client).is_empty() as u16;
+            let error = st(a, "error")
+                .filter(|e| !e.is_empty())
+                .map_or(0, |e| lines(e, w));
+            label + 1 + picked + error
+        }
     }
 }
 
@@ -1033,6 +1082,7 @@ fn natural(env: &Env, n: &ResolvedTree, max: u16) -> u16 {
             body.max(tw("label"))
         }
         Component::Slider => (tw("label") + 8).max(20),
+        Component::File => tw("label").max(30),
     };
     w.min(max)
 }
@@ -1041,6 +1091,7 @@ fn natural(env: &Env, n: &ResolvedTree, max: u16) -> u16 {
 fn grows(n: &ResolvedTree) -> bool {
     match n.component {
         Component::Input
+        | Component::File
         | Component::Slider
         | Component::Progress
         | Component::Column
@@ -1495,6 +1546,7 @@ fn draw(env: &Env, out: &mut Layer, buf: &mut Buffer, n: &ResolvedTree, r: Rect)
             control(out, id, r, enabled);
         }
         Component::Input => draw_input(env, out, buf, n, r),
+        Component::File => draw_file(env, out, buf, n, r),
         Component::Checkbox => {
             let on = st(a, "bind")
                 .and_then(|p| env.client.value(p))
@@ -1720,6 +1772,99 @@ fn draw_input(env: &Env, out: &mut Layer, buf: &mut Buffer, n: &ResolvedTree, r:
         );
     }
     control(out, id, r, enabled);
+}
+
+/// A file control: a field for the paths of the files to pick, separated by
+/// `;`, sent with Enter, and the names of the files picked last.
+fn draw_file(env: &Env, out: &mut Layer, buf: &mut Buffer, n: &ResolvedTree, r: Rect) {
+    let a = &n.attrs;
+    let id = n.id.as_str();
+    let focused = env.focused(id);
+    let enabled = env.enabled(n);
+    let ed = env.editor(id);
+    let mut y = r.y;
+    if let Some(l) = st(a, "label") {
+        put(buf, r.x, y, l, r.width, label_style(focused, enabled));
+        y += 1;
+    }
+    let error = st(a, "error").filter(|e| !e.is_empty());
+    let style = Style::new()
+        .fg(if enabled { Color::White } else { MUTED })
+        .bg(if focused { FIELD_FOCUS_BG } else { FIELD_BG });
+    let style = if error.is_some() {
+        style
+            .underline_color(Color::Red)
+            .add_modifier(Modifier::UNDERLINED)
+    } else {
+        style
+    };
+    buf.set_style(Rect::new(r.x, y, r.width, 1), style);
+    let (text, col) = ed.view(r.width.saturating_sub(2), false);
+    put(buf, r.x + 1, y, &text, r.width.saturating_sub(2), style);
+    if ed.text().is_empty() {
+        let hint = if bl(a, "multiple") {
+            "Paths of files, separated by ;, then Enter"
+        } else {
+            "Path of a file, then Enter"
+        };
+        let ph = Style::new().fg(Color::Gray).add_modifier(Modifier::DIM);
+        put(
+            buf,
+            r.x + 1,
+            y,
+            hint,
+            r.width.saturating_sub(2),
+            style.patch(ph),
+        );
+    }
+    if focused && enabled {
+        out.cursor = Some(Position::new(r.x + 1 + col, y));
+    }
+    y += 1;
+    let picked = picked_files(n, env.client);
+    if !picked.is_empty() {
+        put(
+            buf,
+            r.x,
+            y,
+            &picked.join(", "),
+            r.width,
+            Style::new().fg(MUTED),
+        );
+        y += 1;
+    }
+    if let Some(e) = error {
+        put_lines(
+            buf,
+            r.x,
+            y,
+            &wrap(e, r.width),
+            r.width,
+            Style::new().fg(Color::Red),
+        );
+    }
+    control(out, id, r, enabled);
+}
+
+/// The names of the files in a file control's bound signal.
+fn picked_files(n: &ResolvedTree, client: &Client) -> Vec<String> {
+    st(&n.attrs, "bind")
+        .and_then(|p| client.value(p))
+        .map(FileInfo::list)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| f.name)
+        .collect()
+}
+
+/// A path typed by the user, with a leading `~` for the home directory.
+fn expand_home(p: &str) -> PathBuf {
+    match (p.strip_prefix('~'), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            PathBuf::from(home).join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(p),
+    }
 }
 
 fn draw_select(env: &Env, out: &mut Layer, buf: &mut Buffer, n: &ResolvedTree, r: Rect) {
@@ -2088,6 +2233,29 @@ mod tests {
         p.key(KeyEvent::from(KeyCode::Tab), &t, &c);
         let acts = p.key(KeyEvent::from(KeyCode::Enter), &t, &c);
         assert_eq!((acts[0].id.as_str(), acts[0].event), ("b", Some("onPress")));
+    }
+
+    #[test]
+    fn picks_files_by_path() {
+        let (mut c, t) = session(&[
+            r#"element {"id":"f","type":"file","label":"Receipt","bind":"r","multiple":true}"#,
+        ]);
+        let mut p = Page::new();
+        let s = text(&render(&mut p, &c, &t, 50, 8));
+        assert!(s.contains("Receipt"), "{s}");
+        assert!(s.contains("separated by ;"), "{s}");
+        p.key(KeyEvent::from(KeyCode::Tab), &t, &c);
+        p.paste("~/a.txt\n/tmp/b.txt", &t, &c);
+        let acts = p.key(KeyEvent::from(KeyCode::Enter), &t, &c);
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        assert_eq!(
+            acts[0].files.as_deref(),
+            Some(&[home.join("a.txt"), PathBuf::from("/tmp/b.txt")][..])
+        );
+        c.write("r", json!([{"id": "f1", "name": "a.txt", "size": 1}]));
+        let t = c.tree();
+        let s = text(&render(&mut p, &c, &t, 50, 8));
+        assert!(s.contains("a.txt"), "{s}");
     }
 
     #[test]

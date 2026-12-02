@@ -25,3 +25,7 @@ wasmparser = { opt-level = 3 }
 wasmtime = { opt-level = 3 }
 wasmtime-environ = { opt-level = 3 }
 wasmtime-internal-cranelift = { opt-level = 3 }
+
+# Until the file component is in a published hypereffect.
+[patch.crates-io]
+hypereffect = { path = "../hypereffect/rust/hypereffect" }

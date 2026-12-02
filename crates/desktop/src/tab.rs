@@ -31,7 +31,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use gtk4 as gtk;
 use hyperb_core::address;
-use hyperb_core::hypereffect::client::Client;
+use hyperb_core::hypereffect::client::{Client, PickedFile};
 use hyperb_core::hypereffect::{Log, LogType, Value, json};
 use hyperb_core::identity::Identity;
 use hyperb_core::library::Entry;
@@ -828,6 +828,19 @@ impl Tab {
         {
             self.debug.log(Dir::Sent, &line);
             c.send(line);
+        }
+        self.render();
+    }
+
+    /// The user picked `files` in the file control `id` (none clears it):
+    /// sends their content, then the control's onChange action, if any.
+    pub fn pick_files(&self, id: &str, files: Vec<PickedFile>) {
+        let lines = self.session.borrow_mut().client.pick_files(id, files);
+        if let Some(c) = &self.session.borrow().conn {
+            for line in lines {
+                self.debug.log(Dir::Sent, &line);
+                c.send(line);
+            }
         }
         self.render();
     }

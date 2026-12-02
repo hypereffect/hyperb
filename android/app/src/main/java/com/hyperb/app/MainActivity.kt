@@ -464,6 +464,12 @@ class Browser : Host {
         s.snapshot()?.let { snapshot = it }
         opens.forEach(openUrl)
     }
+
+    override fun pickFiles(id: String, files: List<PickedFile>) {
+        val s = session ?: return
+        s.pickFiles(id, files)
+        s.snapshot()?.let { snapshot = it }
+    }
 }
 
 /** Whether an app is among the shortcuts of hyperb's icon, and adding or removing it. */
