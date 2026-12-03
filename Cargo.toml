@@ -9,7 +9,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 hyperb-core = { path = "crates/core" }
-hypereffect = "0.7.0"
+hypereffect = "0.8.0"
 tokio = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
@@ -26,6 +26,3 @@ wasmtime = { opt-level = 3 }
 wasmtime-environ = { opt-level = 3 }
 wasmtime-internal-cranelift = { opt-level = 3 }
 
-# Until the file component is in a published hypereffect.
-[patch.crates-io]
-hypereffect = { path = "../hypereffect/rust/hypereffect" }

@@ -4311,7 +4311,9 @@ dependencies = [
 
 [[package]]
 name = "hypereffect"
-version = "0.7.0"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f97b771643f2aabb0d19b45dc3d8a20eac4ad970abbe0e6b739461c612ed74d"
 dependencies = [
  "cel",
  "serde",

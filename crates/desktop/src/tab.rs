@@ -302,10 +302,11 @@ impl Tab {
             }
 
             // Rendered session: the root column scrolls, dialogs overlay it.
+            // A page wider than the window scrolls sideways too, rather than
+            // making the window wider than the space it was given.
             let main = gtk::Box::new(gtk::Orientation::Vertical, 12);
             main.add_css_class("he-root");
             let scroll = gtk::ScrolledWindow::new();
-            scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
             scroll.set_vexpand(true);
             scroll.set_child(Some(&Clamp::new(CONTENT_WIDTH, &main)));
             let overlay = gtk::Overlay::new();
