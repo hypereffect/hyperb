@@ -250,6 +250,7 @@ impl Tab {
             };
             let url_entry = gtk::Entry::new();
             url_entry.set_placeholder_text(Some("Server address"));
+            let open_file = gtk::Button::with_label("Open a wasm file…");
             url_entry.set_input_purpose(gtk::InputPurpose::Url);
             let popover = gtk::Popover::new();
             let popover_scroll = gtk::ScrolledWindow::new();
@@ -325,7 +326,11 @@ impl Tab {
             let content = gtk::Stack::new();
             content.set_vexpand(true);
             content.add_named(
-                &welcome(&url_entry, library::view(&library, 12, open(None))),
+                &welcome(
+                    &url_entry,
+                    &open_file,
+                    library::view(&library, 12, open(None)),
+                ),
                 Some("welcome"),
             );
             content.add_named(&overlay, Some("page"));
@@ -368,6 +373,20 @@ impl Tab {
                     if let Some(t) = w.upgrade() {
                         t.navigate(&e.text());
                     }
+                });
+            }
+            {
+                let w = weak.clone();
+                open_file.connect_clicked(move |b| {
+                    let w = w.clone();
+                    choose_wasm(
+                        b.root().and_downcast::<gtk::Window>().as_ref(),
+                        move |path| {
+                            if let Some(t) = w.upgrade() {
+                                t.navigate(&path);
+                            }
+                        },
+                    );
                 });
             }
             {
@@ -1045,7 +1064,32 @@ fn log_line(log: &Log) -> String {
     }
 }
 
-fn welcome(url_entry: &gtk::Entry, library: gtk::Box) -> gtk::Widget {
+/// Shows the system's file dialog for a wasm app, and hands the chosen file's
+/// path to `picked`.
+fn choose_wasm(window: Option<&gtk::Window>, picked: impl FnOnce(String) + 'static) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("WebAssembly apps"));
+    filter.add_suffix("wasm");
+    let all = gtk::FileFilter::new();
+    all.set_name(Some("All files"));
+    all.add_pattern("*");
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    filters.append(&all);
+    let dialog = gtk::FileDialog::builder()
+        .title("Open a wasm file")
+        .modal(true)
+        .filters(&filters)
+        .default_filter(&filter)
+        .build();
+    dialog.open(window, gio::Cancellable::NONE, move |r| {
+        if let Some(path) = r.ok().and_then(|f| f.path()) {
+            picked(path.to_string_lossy().into_owned());
+        }
+    });
+}
+
+fn welcome(url_entry: &gtk::Entry, open_file: &gtk::Button, library: gtk::Box) -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
     b.add_css_class("hb-welcome");
     let title = gtk::Label::new(Some("hyperb"));
@@ -1060,6 +1104,8 @@ fn welcome(url_entry: &gtk::Entry, library: gtk::Box) -> gtk::Widget {
     b.append(&hint);
     url_entry.set_margin_top(24);
     b.append(url_entry);
+    open_file.set_halign(gtk::Align::Start);
+    b.append(open_file);
     library.set_margin_top(12);
     b.append(&library);
     let scroll = gtk::ScrolledWindow::new();
