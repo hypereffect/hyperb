@@ -263,6 +263,26 @@ impl Browser {
                 }
             });
         }
+        // The session keeps the tabs in the order they are shown.
+        {
+            let b = Rc::downgrade(&b);
+            notebook.connect_page_reordered(move |_, page, i| {
+                let Some(b) = b.upgrade() else { return };
+                {
+                    let mut tabs = b.tabs.borrow_mut();
+                    let Some(from) = tabs
+                        .iter()
+                        .position(|t| t.page.upcast_ref::<gtk::Widget>() == page)
+                    else {
+                        return;
+                    };
+                    let t = tabs.remove(from);
+                    let to = (i as usize).min(tabs.len());
+                    tabs.insert(to, t);
+                }
+                b.save_session();
+            });
+        }
         let action = |name: &str, f: fn(&Rc<Browser>, &Rc<Tab>)| {
             let a = gio::SimpleAction::new(name, None);
             let b = Rc::downgrade(&b);
