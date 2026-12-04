@@ -27,6 +27,7 @@ mod shortcut;
 mod sidebar;
 mod standalone;
 mod tab;
+mod wrap;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};

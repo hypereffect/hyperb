@@ -11,6 +11,7 @@
 
 use crate::clamp::Clamp;
 use crate::tab::Tab;
+use crate::wrap::WrapLayout;
 use base64::Engine;
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
@@ -58,6 +59,7 @@ enum Kind {
     },
     Tabs {
         stack: gtk::Stack,
+        bar: Rc<TabBar>,
     },
     Dialog {
         header: gtk::Box,
@@ -84,7 +86,10 @@ enum Kind {
         pulse: Rc<Cell<u64>>,
         pulsing: Cell<bool>,
     },
-    Button(gtk::Button),
+    Button {
+        button: gtk::Button,
+        label: gtk::Label,
+    },
     Input {
         label: gtk::Label,
         entry: gtk::Entry,
@@ -152,6 +157,109 @@ enum SelectControl {
     Dropdown(gtk::DropDown),
     /// Grouped check buttons (radio) or toggle buttons (segmented).
     Choices(Vec<gtk::Widget>),
+}
+
+/// The buttons switching between the tabs of a stack, which wrap onto more
+/// lines when they don't fit on one (unlike `gtk::StackSwitcher`).
+struct TabBar {
+    flow: gtk::FlowBox,
+    stack: gtk::Stack,
+    /// The tabs shown, as (name, title), and their buttons.
+    tabs: RefCell<Vec<(String, String)>>,
+    buttons: RefCell<Vec<gtk::ToggleButton>>,
+}
+
+impl TabBar {
+    fn new(stack: &gtk::Stack) -> Rc<TabBar> {
+        let flow = gtk::FlowBox::new();
+        flow.add_css_class("he-tab-bar");
+        flow.set_selection_mode(gtk::SelectionMode::None);
+        flow.set_homogeneous(true);
+        flow.set_max_children_per_line(64);
+        flow.set_column_spacing(4);
+        flow.set_row_spacing(4);
+        flow.set_halign(gtk::Align::Start);
+        let bar = Rc::new(TabBar {
+            flow,
+            stack: stack.clone(),
+            tabs: RefCell::default(),
+            buttons: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&bar);
+        stack.connect_visible_child_name_notify(move |_| {
+            if let Some(b) = weak.upgrade() {
+                b.show_selected();
+            }
+        });
+        bar
+    }
+
+    /// Follows the stack's page for `child` as it is shown, hidden or
+    /// retitled.
+    fn watch(self: &Rc<Self>, child: &gtk::Widget) {
+        let page = self.stack.page(child);
+        let weak = Rc::downgrade(self);
+        page.connect_visible_notify(move |_| {
+            if let Some(b) = weak.upgrade() {
+                b.sync();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        page.connect_title_notify(move |_| {
+            if let Some(b) = weak.upgrade() {
+                b.sync();
+            }
+        });
+    }
+
+    /// Makes a button for each shown page of the stack.
+    fn sync(&self) {
+        let mut tabs = Vec::new();
+        let mut c = self.stack.first_child();
+        while let Some(x) = c {
+            c = x.next_sibling();
+            let page = self.stack.page(&x);
+            if page.is_visible()
+                && let Some(name) = page.name()
+            {
+                let title = page.title().unwrap_or_else(|| name.clone());
+                tabs.push((name.to_string(), title.to_string()));
+            }
+        }
+        if *self.tabs.borrow() != tabs {
+            self.flow.remove_all();
+            let mut buttons: Vec<gtk::ToggleButton> = Vec::new();
+            for (name, title) in &tabs {
+                let b = gtk::ToggleButton::with_label(title);
+                b.set_group(buttons.first());
+                let stack = self.stack.clone();
+                let name = name.clone();
+                b.connect_toggled(move |b| {
+                    if b.is_active() {
+                        stack.set_visible_child_name(&name);
+                    }
+                });
+                self.flow.append(&b);
+                if let Some(child) = b.parent() {
+                    child.set_focusable(false);
+                }
+                buttons.push(b);
+            }
+            *self.tabs.borrow_mut() = tabs;
+            *self.buttons.borrow_mut() = buttons;
+        }
+        self.show_selected();
+    }
+
+    fn show_selected(&self) {
+        let shown = self.stack.visible_child_name();
+        let tabs = self.tabs.borrow();
+        for ((name, _), b) in tabs.iter().zip(self.buttons.borrow().iter()) {
+            if shown.as_deref() == Some(name.as_str()) && !b.is_active() {
+                b.set_active(true);
+            }
+        }
+    }
 }
 
 impl Renderer {
@@ -242,6 +350,8 @@ impl Renderer {
             Component::Row => {
                 let outer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 let inner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                // Children that don't fit on one line wrap onto the next.
+                inner.set_layout_manager(Some(WrapLayout::new()));
                 inner.set_hexpand(true);
                 outer.append(&inner);
                 (outer.upcast(), Some(inner), Kind::Plain)
@@ -270,10 +380,11 @@ impl Renderer {
                 let stack = gtk::Stack::new();
                 stack.set_transition_type(gtk::StackTransitionType::Crossfade);
                 stack.set_vhomogeneous(false);
-                let switcher = gtk::StackSwitcher::new();
-                switcher.set_stack(Some(&stack));
-                switcher.set_halign(gtk::Align::Start);
-                outer.append(&switcher);
+                // Only the shown tab sets the width, so a wide hidden one
+                // doesn't widen the page.
+                stack.set_hhomogeneous(false);
+                let bar = TabBar::new(&stack);
+                outer.append(&bar.flow);
                 outer.append(&stack);
                 stack.connect_visible_child_name_notify(move |st| {
                     let Some(name) = st.visible_child_name() else {
@@ -281,7 +392,7 @@ impl Renderer {
                     };
                     with_host(&h, |t| t.select_tab(&id, &name));
                 });
-                (outer.upcast(), None, Kind::Tabs { stack })
+                (outer.upcast(), None, Kind::Tabs { stack, bar })
             }
             Component::Dialog => {
                 let backdrop = vbox(0);
@@ -392,8 +503,19 @@ impl Renderer {
             }
             Component::Button => {
                 let b = gtk::Button::new();
+                // A label of its own that wraps between words, so a long one
+                // doesn't make the button wider than the window.
+                let label = label_with("he-button-label");
+                label.set_wrap_mode(pango::WrapMode::Word);
+                label.set_xalign(0.5);
+                label.set_justify(gtk::Justification::Center);
+                b.set_child(Some(&label));
                 b.connect_clicked(move |_| with_host(&h, |t| t.input(&id, None, Some("onPress"))));
-                (b.clone().upcast(), None, Kind::Button(b))
+                let kind = Kind::Button {
+                    button: b.clone(),
+                    label,
+                };
+                (b.upcast(), None, kind)
             }
             Component::Input => self.build_input(id),
             Component::Checkbox => {
@@ -703,6 +825,16 @@ impl Renderer {
             _ => {
                 let labels: Vec<&str> = opts.iter().map(|o| o.1.as_str()).collect();
                 let dd = gtk::DropDown::from_strings(&labels);
+                // A long option ellipsizes in the button and wraps in the
+                // list, rather than making the dropdown wider than the window.
+                dd.set_factory(Some(&string_factory(|l| {
+                    l.set_ellipsize(pango::EllipsizeMode::Middle);
+                })));
+                dd.set_list_factory(Some(&string_factory(|l| {
+                    l.set_wrap(true);
+                    l.set_wrap_mode(pango::WrapMode::WordChar);
+                    l.set_max_width_chars(60);
+                })));
                 dd.set_selected(gtk::INVALID_LIST_POSITION);
                 dd.set_halign(gtk::Align::Start);
                 dd.connect_selected_notify(move |dd| {
@@ -751,7 +883,7 @@ impl Renderer {
         let kids: Vec<&String> = client.children(Some(id)).iter().collect();
         let outers = self.outers(&kids);
         match (&w.kind, &w.container) {
-            (Kind::Tabs { stack }, _) => {
+            (Kind::Tabs { stack, bar }, _) => {
                 let mut current = Vec::new();
                 let mut c = stack.first_child();
                 while let Some(x) = c {
@@ -768,12 +900,14 @@ impl Renderer {
                 for (cid, o) in kids.iter().zip(&outers) {
                     detach(o);
                     stack.add_titled(o, Some(cid.as_str()), cid.as_str());
+                    bar.watch(o);
                 }
                 if let Some(name) = selected
                     && stack.child_by_name(&name).is_some()
                 {
                     stack.set_visible_child_name(&name);
                 }
+                bar.sync();
             }
             (_, Some(b)) => sync_box(b, &outers),
             _ => {}
@@ -803,12 +937,18 @@ impl Renderer {
             Component::List => "none",
             _ => "medium",
         });
-        container.set_spacing(match gap {
+        let spacing = match gap {
             "none" => 0,
             "small" => 6,
             "large" => 24,
             _ => 12,
-        });
+        };
+        // A row's box has a wrap layout, which a box's own spacing would not
+        // reach (and would warn about).
+        match container.layout_manager().and_downcast::<WrapLayout>() {
+            Some(l) => l.set_spacing(spacing),
+            None => container.set_spacing(spacing),
+        }
         let row = component == Component::Row;
         let align = st(&attrs, "align").unwrap_or(if row { "center" } else { "stretch" });
         let justify = st(&attrs, "justify").unwrap_or("start");
@@ -897,7 +1037,7 @@ impl Renderer {
                 let text = st(a, "empty").filter(|_| !any);
                 set_opt_text(empty, text);
             }
-            Kind::Tabs { stack } => self.update_tabs(client, &r, stack),
+            Kind::Tabs { stack, .. } => self.update_tabs(client, &r, stack),
             Kind::Dialog {
                 header,
                 title,
@@ -1010,8 +1150,8 @@ impl Renderer {
                     bar.set_fraction(value.unwrap_or(0.0).clamp(0.0, 1.0));
                 }
             }
-            Kind::Button(b) => {
-                b.set_label(st(a, "label").unwrap_or(""));
+            Kind::Button { button: b, label } => {
+                label.set_text(st(a, "label").unwrap_or(""));
                 for c in [
                     "suggested-action",
                     "destructive-action",
@@ -1418,6 +1558,31 @@ fn label_with(class: &str) -> gtk::Label {
     l.set_wrap(true);
     l.set_wrap_mode(pango::WrapMode::WordChar);
     l
+}
+
+/// A factory showing the strings of a `gtk::StringList` in labels set up by
+/// `setup`.
+fn string_factory(setup: impl Fn(&gtk::Label) + 'static) -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    f.connect_setup(move |_, item| {
+        let l = gtk::Label::new(None);
+        l.set_xalign(0.0);
+        setup(&l);
+        item.downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(Some(&l));
+    });
+    f.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let text = item
+            .item()
+            .and_downcast::<gtk::StringObject>()
+            .map(|s| s.string());
+        if let Some(l) = item.child().and_downcast::<gtk::Label>() {
+            l.set_text(text.as_deref().unwrap_or(""));
+        }
+    });
+    f
 }
 
 fn set_opt_text(l: &gtk::Label, text: Option<&str>) {
