@@ -75,6 +75,9 @@ pub struct Tab {
     update_banner: gtk::Box,
     /// The app's `log` messages, as transient toasts over the page.
     toasts: gtk::Box,
+    /// Says which wasm file is loading, until the app shows something.
+    loading: gtk::Box,
+    loading_text: gtk::Label,
     content: gtk::Stack,
     debug: Debugger,
     session: RefCell<Session>,
@@ -323,6 +326,25 @@ impl Tab {
             toasts.set_margin_end(18);
             overlay.add_overlay(&toasts);
 
+            // A wasm module can take a while to compile, so say what is
+            // loading rather than show an empty page.
+            let loading_spinner = gtk::Spinner::new();
+            loading_spinner.set_spinning(true);
+            let loading_text = gtk::Label::new(None);
+            loading_text.add_css_class("dim-label");
+            loading_text.set_wrap(true);
+            loading_text.set_wrap_mode(pango::WrapMode::WordChar);
+            loading_text.set_justify(gtk::Justification::Center);
+            let loading = gtk::Box::new(gtk::Orientation::Vertical, 12);
+            loading.set_halign(gtk::Align::Center);
+            loading.set_valign(gtk::Align::Center);
+            loading.set_margin_start(18);
+            loading.set_margin_end(18);
+            loading.append(&loading_spinner);
+            loading.append(&loading_text);
+            loading.set_visible(false);
+            overlay.add_overlay(&loading);
+
             let content = gtk::Stack::new();
             content.set_vexpand(true);
             content.add_named(
@@ -450,6 +472,8 @@ impl Tab {
                 banner_text,
                 update_banner,
                 toasts,
+                loading,
+                loading_text,
                 content,
                 debug,
                 session: RefCell::new(Session {
@@ -1023,6 +1047,16 @@ impl Tab {
         let connecting = s.state == State::Connecting;
         self.spinner.set_spinning(connecting);
         self.update_lead();
+        let file =
+            s.url.as_ref().and_then(address::wasm_path).filter(|_| {
+                !matches!(s.state, State::Closed(_)) && s.client.children(None).is_empty()
+            });
+        if let Some(path) = &file {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            self.loading_text
+                .set_text(&format!("Loading {}…", name.to_string_lossy()));
+        }
+        self.loading.set_visible(file.is_some());
         // No lock icons: only connections that are not encrypted, and
         // closed ones, are marked.
         let secure = matches!(
