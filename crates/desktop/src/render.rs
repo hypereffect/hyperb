@@ -867,11 +867,12 @@ impl Renderer {
                     self.overlay.add_overlay(d);
                 }
             }
-            let main_child = self.overlay.child();
+            // Only dialogs that are not any more: the tab keeps overlays of
+            // its own there too, such as the toasts.
             let mut c = self.overlay.first_child();
             while let Some(w) = c {
                 c = w.next_sibling();
-                if Some(&w) != main_child.as_ref() && !dialogs.contains(&w) {
+                if !dialogs.contains(&w) && self.widgets.values().any(|x| x.outer == w) {
                     self.overlay.remove_overlay(&w);
                 }
             }
